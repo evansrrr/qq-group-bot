@@ -96,3 +96,89 @@ export async function sendActiveGroupMessage(
     );
   }
 }
+
+export interface MediaUploadParams {
+  /** 1=图片 2=视频(QQ 只支持 png/jpg 与 mp4) */
+  fileType: 1 | 2;
+  /** base64 编码的文件内容,与 url 二选一;上限 5MB */
+  fileData?: string;
+  /** 公网可访问的媒体地址,平台自行下载转存 */
+  url?: string;
+  /** 二进制上传时必填 */
+  fileName?: string;
+}
+
+/** 上传群聊富媒体,返回 file_info(给 msg_type=7 的 media 字段用) */
+export async function uploadGroupMedia(
+  env: Env,
+  groupOpenId: string,
+  params: MediaUploadParams,
+): Promise<string> {
+  const base = env.QQ_API_BASE ?? "https://api.bot.qq.com";
+  const token = await getAccessToken(env);
+  const body: Record<string, unknown> = {
+    file_type: params.fileType,
+    srv_send_msg: false,
+  };
+  if (params.fileData) {
+    body.file_data = params.fileData;
+    body.file_name = params.fileName ?? "random";
+  }
+  if (params.url) body.url = params.url;
+  const res = await fetch(`${base}/v2/groups/${groupOpenId}/files`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      Authorization: `QQBot ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    file_info?: string;
+    err_code?: number;
+    message?: string;
+    trace_id?: string;
+  };
+  if (!res.ok || (data.err_code !== undefined && data.err_code !== 0) || !data.file_info) {
+    throw new Error(
+      `uploadGroupMedia failed: http=${res.status} err_code=${data.err_code} message=${data.message} trace_id=${data.trace_id}`,
+    );
+  }
+  return data.file_info;
+}
+
+/** 发送富媒体群消息(msg_type=7),file_info 来自 uploadGroupMedia */
+export async function sendGroupMedia(
+  env: Env,
+  groupOpenId: string,
+  fileInfo: string,
+  msgId: string,
+  msgSeq: number,
+): Promise<void> {
+  const base = env.QQ_API_BASE ?? "https://api.bot.qq.com";
+  const token = await getAccessToken(env);
+  const res = await fetch(`${base}/v2/groups/${groupOpenId}/messages`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      Authorization: `QQBot ${token}`,
+    },
+    body: JSON.stringify({
+      msg_type: 7,
+      media: { file_info: fileInfo },
+      msg_id: msgId,
+      msg_seq: msgSeq,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    id?: string;
+    err_code?: number;
+    message?: string;
+    trace_id?: string;
+  };
+  if (!res.ok || (data.err_code !== undefined && data.err_code !== 0)) {
+    throw new Error(
+      `sendGroupMedia failed: http=${res.status} err_code=${data.err_code} message=${data.message} trace_id=${data.trace_id}`,
+    );
+  }
+}

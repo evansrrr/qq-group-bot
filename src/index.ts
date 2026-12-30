@@ -1,6 +1,7 @@
 import { signCallbackValidation, verifyCallbackSignature } from "./crypto";
 import { HELP_TEXT, isAdmin, parseIntent } from "./intent";
 import { buildSystemPrompt, chatCompletion } from "./llm";
+import { sendRandomMedia, type MediaKind } from "./media";
 import type { ChatMessage, ContentPart, Env } from "./env";
 import { sendGroupMessage } from "./qq";
 import { needsSearch, webSearch } from "./search";
@@ -250,6 +251,17 @@ async function handleIntent(
       }
       case "help": {
         await say(HELP_TEXT);
+        return true;
+      }
+      case "media": {
+        const want: MediaKind | "" =
+          intent.arg === "image" || intent.arg === "video" ? intent.arg : "";
+        const result = await sendRandomMedia(env, {
+          groupId,
+          msgId: event.id,
+          want,
+        });
+        if (!result.ok) await say(result.message);
         return true;
       }
       default:

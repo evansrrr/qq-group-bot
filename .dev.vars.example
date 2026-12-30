@@ -40,6 +40,11 @@ GLM_API_KEY=your_glm_api_key
 # IDLE_MIN_MSGS=10
 # IDLE_BATCH=3
 
+# ===== 随机图 / 视频（不配则「来张图」会回未配置）=====
+# 多条用分号或换行分隔，每条 [image|video|any]|<url>；类型可省略
+# 接口可直接返回文件、302 跳转，或返回带媒体地址的 JSON
+# MEDIA_APIS=image|https://example.com/api/random-image;video|https://example.com/api/random-video
+
 # ===== 语义检索（不配 key 则只用关键词检索）=====
 # key 不填则回落到 GLM_API_KEY
 # EMBEDDING_API_KEY=your_glm_api_key

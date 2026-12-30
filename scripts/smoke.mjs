@@ -40,12 +40,13 @@ const SMOKE_VARS = [
   "IDLE_AFTER_MIN=0",
   "IDLE_MAX_WAIT_MIN=0",
   "IDLE_MIN_MSGS=1",
+  "MEDIA_APIS=image|http://127.0.0.1:9099/random-image;video|http://127.0.0.1:9099/random-video-json",
   "EMBEDDING_BASE_URL=http://127.0.0.1:9099",
   "EMBEDDING_MODEL=test-embed",
   "",
 ].join("\n");
 
-const received = { llm: [], sends: [], tokens: 0, searches: [], embeddings: [] };
+const received = { llm: [], sends: [], tokens: 0, searches: [], embeddings: [], files: [] };
 let failures = 0;
 
 function assert(cond, name) {
@@ -106,9 +107,22 @@ function startMock() {
       req.on("end", () => {
         const parsed = body ? JSON.parse(body) : {};
         res.setHeader("Content-Type", "application/json");
-        if (req.url === "/app/getAppAccessToken") {
+        if (req.url === "/random-image") {
+          res.setHeader("Content-Type", "image/png");
+          // 最小 PNG 文件头,够嗅探格式即可
+          res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
+        } else if (req.url === "/random-video-json") {
+          // JSON 形式:只给一个媒体地址,Worker 需再拉一次
+          res.end(JSON.stringify({ data: { url: `http://127.0.0.1:${MOCK_PORT}/random-video` } }));
+        } else if (req.url === "/random-video") {
+          res.setHeader("Content-Type", "video/mp4");
+          res.end(Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]));
+        } else if (req.url === "/app/getAppAccessToken") {
           received.tokens++;
           res.end(JSON.stringify({ access_token: "MOCK_TOKEN", expires_in: 7200 }));
+        } else if (req.url?.startsWith("/v2/groups/") && req.url.endsWith("/files")) {
+          received.files.push({ path: req.url, body: parsed });
+          res.end(JSON.stringify({ file_uuid: "uuid_mock", file_info: "FILEINFO_MOCK", ttl: 300 }));
         } else if (req.url?.startsWith("/v2/groups/") && req.url.endsWith("/messages")) {
           received.sends.push({ path: req.url, body: parsed, auth: req.headers.authorization });
           res.end(JSON.stringify({ id: "sent_1", timestamp: "2026-01-01T00:00:00+08:00" }));
@@ -772,6 +786,80 @@ async function main() {
       `重做画像直接返回新结果(实际:${reprofileReply.slice(0, 60)})`,
     );
     assert(received.sends.length >= sendsBefore18 + 1, "重做画像写入发送队列");
+    console.log("\n[19] 随机图片(接口直返 png → base64 上传 → msg_type=7 发送)");
+    const mediaImgEvent = JSON.stringify({
+      id: "evt19",
+      op: 0,
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG21",
+        content: "来张图",
+        group_openid: G(1),
+        author: { username: "群友辛", member_openid: "USER10" },
+      },
+    });
+    await postWebhook(mediaImgEvent, {
+      signature: signHex(ts + mediaImgEvent, SECRET),
+      timestamp: ts,
+    });
+    assert(
+      await waitFor(
+        () => received.sends.some((s) => s.body?.msg_id === "MSG21" && s.body?.msg_type === 7),
+        20000,
+        "随机图片发送",
+      ),
+      "来张图触发富媒体发送",
+    );
+    const imgSend = received.sends.find(
+      (s) => s.body?.msg_id === "MSG21" && s.body?.msg_type === 7,
+    );
+    assert(imgSend?.body?.media?.file_info === "FILEINFO_MOCK", "媒体消息带 file_info");
+    const imgFile = received.files.find((f) => f.body?.file_type === 1);
+    assert(!!imgFile, "以 file_type=1(图片)上传");
+    assert(imgFile?.body?.srv_send_msg === false, "上传不直接发消息,由 msg_type=7 发送");
+    assert(imgFile?.body?.file_name === "random.png", "二进制上传带文件名");
+    assert(
+      typeof imgFile?.body?.file_data === "string" &&
+        Buffer.from(imgFile.body.file_data, "base64")[0] === 0x89,
+      "file_data 为原始 png 的 base64",
+    );
+
+    console.log("\n[20] 随机视频(JSON 接口 → 取 URL 再拉 → base64 上传)");
+    const mediaVidEvent = JSON.stringify({
+      id: "evt20",
+      op: 0,
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG22",
+        content: "来个视频",
+        group_openid: G(1),
+        author: { username: "群友辛", member_openid: "USER10" },
+      },
+    });
+    await postWebhook(mediaVidEvent, {
+      signature: signHex(ts + mediaVidEvent, SECRET),
+      timestamp: ts,
+    });
+    assert(
+      await waitFor(
+        () => received.sends.some((s) => s.body?.msg_id === "MSG22" && s.body?.msg_type === 7),
+        20000,
+        "随机视频发送",
+      ),
+      "来个视频触发富媒体发送",
+    );
+    const vidSend = received.sends.find(
+      (s) => s.body?.msg_id === "MSG22" && s.body?.msg_type === 7,
+    );
+    assert(vidSend?.body?.media?.file_info === "FILEINFO_MOCK", "视频消息带 file_info");
+    const vidFile = received.files.find((f) => f.body?.file_type === 2);
+    assert(!!vidFile, "以 file_type=2(视频)上传");
+    assert(
+      typeof vidFile?.body?.file_data === "string" &&
+        Buffer.from(vidFile.body.file_data, "base64").subarray(4, 8).toString() === "ftyp",
+      "file_data 为原始 mp4 的 base64",
+    );
+
   } finally {
     restoreVars(); // 先恢复真实 .dev.vars,再做有风险的进程清理
     await cleanup();

@@ -33,6 +33,7 @@ npm run dev
 | `PORTRAIT_EVERY` / `STYLE_EVERY` | 画像 / 群风格更新频率，默认 20 / 150 条 |
 | `IDLE_AFTER_MIN` / `IDLE_MAX_WAIT_MIN` | 冷场后发言、随机等待上限，默认 30 / 300 分钟 |
 | `EMBEDDING_API_KEY` | 语义检索，fallback纯关键词 |
+| `MEDIA_APIS` | 随机图 / 视频接口，见下 |
 
 其余变量和默认值都在 `.dev.vars.example`。D1 不是环境变量，是 `wrangler.jsonc` 里的 `DB` 绑定。
 
@@ -43,6 +44,18 @@ D1 按群隔离。每群留最近 500 条原文，攒够 40 条没摘要的就�
 成员每 20 条发言画一次像，满 100 条停；群消息每 150 条更新一次说话风格。静默 30 分钟后，cron 在之后 0~5 小时里挑个时间点主动说一句，发过就不再排，等有人重新说话。cron 每分钟跑一次，不需要就把 `wrangler.jsonc` 的 `triggers` 删掉。
 
 图片只在当次请求里转 base64 发给视觉模型
+
+## 随机图 / 视频
+
+配了 `MEDIA_APIS` 后，@ 它说「来张图」「来个视频」「随机来个视频」，就从配置的接口取一个媒体发到群里。多个源之间随机挑。
+
+```
+MEDIA_APIS=image|https://example.com/api/random-image;video|https://example.com/api/random-video
+```
+
+多条用分号或换行分隔，每条 `[image|video|any]|<url>`（可以不写类型）。接口支持三种形式：直接返回文件、302 跳到文件、返回带媒体地址的 JSON（自动取最像媒体的那个 URL）。
+
+QQ 群只收 png/jpg 图片和 mp4 视频，gif/webp 等其他格式会被拒绝。3MB 以内的文件由 Worker 下载后 base64 直传；更大的不下载，把最终 URL 交给 QQ 平台自己拉（所以接口地址要公网可达）。
 
 ## 部署
 
@@ -78,6 +91,7 @@ npm run smoke
 - 冷场主动消息要 QQ 开放平台的主动消息额度
 - 被动回复每条消息 5 分钟内最多 5 次，长回复会按 500 字切成最多 4 条
 - 图片下载到 Worker 内存转 base64，注意内存和 CPU 时间上限
+- 随机图 / 视频来自你配置的第三方接口，它的可用性和内容由你负责；发不出去时会回一句提示，不影响其他功能
 - 只处理群消息，私聊、语音、视频不支持
 
 代码入口 `src/index.ts`（验签、分发、发送），记忆相关都在 `src/memory/`，模型降级链在 `src/llm.ts`

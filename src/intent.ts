@@ -6,7 +6,14 @@
  * 只在 @ 机器人的消息上调用,所以误判面很小。
  */
 
-export type IntentKind = "reset" | "reprofile" | "profile" | "recall" | "summary" | "help";
+export type IntentKind =
+  | "reset"
+  | "reprofile"
+  | "profile"
+  | "recall"
+  | "summary"
+  | "media"
+  | "help";
 
 export interface Intent {
   kind: IntentKind;
@@ -25,6 +32,13 @@ const SUMMARY_NOUN = /(群|群里|聊天|记录|记忆|话题|最近|大家|这�
 const RECALL_VERB = /(查|搜|找|翻|回忆|记得|查查|翻翻)/;
 const RECALL_NOUN = /(记录|聊天|说过|历史|记忆|之前|上次|以前)/;
 const PROFILE_NOUN = /(画像|人设|什么性格|什么样的人|什么人|了解一下)/;
+
+/**
+ * 「来张图」「发个视频」「随机来个视频」这类要图/要视频的请求。
+ * 整句匹配,避免「你发的图呢」这种正常聊天被当成请求。
+ */
+const MEDIA_REQUEST =
+  /^(?:你|能不能|可以|麻烦|给我|帮我|再|顺便|快)?(?:随机)?(?:来|发|整|搞|抽|甩|丢|给我)(?:一|1|两|几)?(?:张|个|段|点|些|波)?(?:随机)?(?:的)?(图片|图|照片|壁纸|表情包|视频|短片|小视频)(?:呗|吧|啊|呀|嘛|看看|瞧瞧|咯|喽|来|点)?$/;
 
 /** 句子太长基本是在正常聊天,不做意图判断 */
 const MAX_INTENT_LEN = 60;
@@ -86,6 +100,13 @@ export function parseIntent(rawText: string): Intent | null {
     return { kind: "reset", arg: "", adminOnly: true };
   }
 
+  const media = text.match(MEDIA_REQUEST);
+  if (media) {
+    const word = media[1];
+    const kind = word === "视频" || word === "短片" || word === "小视频" ? "video" : "image";
+    return { kind: "media", arg: kind, adminOnly: false };
+  }
+
   if (/(重新|重做|重来|再)/.test(text) && /(画像|人设)/.test(text)) {
     return { kind: "reprofile", arg: extractName(text), adminOnly: true };
   }
@@ -129,5 +150,6 @@ export const HELP_TEXT = [
   "· 之前谁说过 XX / 还记得 XX 吗 —— 翻旧记录",
   "· 总结一下群里最近聊的 —— 出长期摘要",
   "· 张三是什么样的人 —— 看他的画像",
+  "· 来张图 / 来个视频 —— 随机发一张图或一段视频",
   "管理员还能说:清空这个群的记忆、重新给张三做个画像",
 ].join("\n");

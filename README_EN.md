@@ -33,6 +33,7 @@ npm run dev
 | `PORTRAIT_EVERY` / `STYLE_EVERY` | Portrait / group-style cadence, default 20 / 150 messages |
 | `IDLE_AFTER_MIN` / `IDLE_MAX_WAIT_MIN` | Silence threshold and random cap, default 30 / 300 minutes |
 | `EMBEDDING_API_KEY` | Enables semantic recall; without it, keywords only |
+| `MEDIA_APIS` | Random image / video endpoints, see below |
 
 All variables and defaults are listed in `.dev.vars.example`. D1 is a binding in `wrangler.jsonc`, not an env var.
 
@@ -44,6 +45,7 @@ No slash commands. Just mention it in plain words:
 - "总结一下群里最近聊的" — long-term summary
 - "张三是什么样的人" — member portrait and stats
 - "清空这个群的记忆" / "重新给张三做个画像" — admins only
+- "来张图" / "来个视频" — random image or video from your configured endpoints
 - "你能做什么" — help
 
 Intents are matched with regex (`src/intent.ts`), not an LLM: cheaper and predictable. To find your `member_openid` for the admin list, say "清空这个群的记忆" in the group and read it from `npx wrangler tail`.
@@ -55,6 +57,16 @@ D1 is isolated per group. Each group keeps the latest 500 messages; every 40 uns
 Portraits refresh every 20 messages per member (stops at 100), group style every 150 messages. After 30 minutes of silence a cron job picks a random moment in the next 5 hours to say something; it does not reschedule until someone speaks again. The cron runs every minute — remove `triggers` from `wrangler.jsonc` to disable it.
 
 Images are base64-encoded for the current vision request only; they are never stored.
+
+## Random images / video
+
+Set `MEDIA_APIS` and mention the bot with "来张图" or "来个视频". One entry per endpoint, separated by `;` or newlines, formatted `[image|video|any]|<url>`:
+
+```
+MEDIA_APIS=image|https://example.com/api/random-image;video|https://example.com/api/random-video
+```
+
+An endpoint may return the file directly, redirect to it, or return JSON containing a media URL. QQ only accepts png/jpg images and mp4 video. Files up to 3MB are downloaded and uploaded as base64; larger ones are sent by URL so QQ fetches them itself (the endpoint must be publicly reachable).
 
 ## Deploy
 
@@ -90,7 +102,7 @@ npm run smoke
 - Idle messages need QQ's proactive-message quota; when it runs out, sending fails and the plan is dropped.
 - Passive replies are capped at 5 per message within 5 minutes, so long text is cut into at most 4 chunks of 500 characters.
 - Images are downloaded into Worker memory — watch the memory and CPU limits.
-- Group messages only. DMs, voice, and video are not supported.
+- Group messages only. DMs and voice are not supported.
 - Early portraits are based on few samples and can turn a joke into a personality trait; admins can redo them.
 
 Start at `src/index.ts` (signature check, dispatch, sending); memory lives in `src/memory/`, and provider failover in `src/llm.ts`.

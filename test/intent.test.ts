@@ -77,6 +77,33 @@ describe("parseIntent 检索", () => {
   });
 });
 
+describe("parseIntent 随机图/视频", () => {
+  it.each([
+    ["来张图", "image"],
+    ["发个图片", "image"],
+    ["随机来张图片", "image"],
+    ["整点图", "image"],
+    ["来张随机图片", "image"],
+    ["来个表情包", "image"],
+    ["来个视频", "video"],
+    ["发个视频", "video"],
+    ["随机来个视频", "video"],
+    ["来段视频", "video"],
+    ["整点小视频吧", "video"],
+  ])("%s → media %s", (text, kind) => {
+    const intent = parseIntent(text);
+    expect(intent?.kind).toBe("media");
+    expect(intent?.arg).toBe(kind);
+    expect(intent?.adminOnly).toBe(false);
+  });
+
+  it("陈述句与聊天不误判", () => {
+    for (const text of ["你发的图呢", "这图不错", "视频太长了", "我发了视频", "看我发的图"]) {
+      expect(parseIntent(text), text).toBeNull();
+    }
+  });
+});
+
 describe("parseIntent 边界", () => {
   it("普通聊天不产生意图", () => {
     for (const text of ["今天吃什么", "这波断档了", "哈哈哈哈", "你好呀"]) {

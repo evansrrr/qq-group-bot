@@ -30,6 +30,9 @@ export interface Env {
   /** 随机插话概率(0-1),默认 "0.3" */
   CHIME_RATE?: string;
 
+  /** 随机图 / 随机视频接口:多条用分号或换行分隔,每条 [image|video|any]|<url> */
+  MEDIA_APIS?: string;
+
   /** 逗号分隔的管理员 member_openid:允许清空记忆、重做画像等高权限动作 */
   ADMIN_OPENIDS?: string;
 
