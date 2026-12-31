@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "A QQ official group chatbot on Cloudflare Workers: LLM with provider failover, image understanding, smart web search, and proactive chime-in.",
+  "description": "A QQ official group chatbot on Cloudflare Workers: LLM with provider failover, image understanding, smart web search, proactive chime-in, D1 memory, and configurable random image/video endpoints.",
   "license": "MIT",
   "keywords": [
     "qq-bot",
