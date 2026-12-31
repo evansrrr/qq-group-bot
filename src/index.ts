@@ -19,6 +19,7 @@ import {
   formatRecallHits,
   formatRecallReply,
   formatSummaryBlock,
+  stripTimePrefix,
   selectRecentForContext,
   shouldCompact,
   type MemoryHit,
@@ -439,6 +440,7 @@ async function handleGroupMessage(
     "- 旧摘要和历史片段只当背景:只有和当前这条消息明确相关(同一个人、同一件事)时才自然用上;不相关就直接忽略,别硬扯旧事。",
     "- 不确定对方在说谁、说的是哪件事,就顺着当前这句短回;别猜、别编、别把旧话当成现在发生的事。",
     "- 回复里不要出现“你查了记录”“你记得以前”“根据历史记录”这类话。",
+    "- 不要模仿历史消息里的“[时间] 名字:”格式:你的回复直接从内容开始,开头不加时间、不加名字、不加任何标签。",
     "- 输出格式:默认一条消息发完;只在需要连续打字补充或接梗时,才偶尔拆成 2 条独立消息(每条一两句话,用单独一行 --- 分隔,首尾不要输出 ---),平时不要拆。单条不超过 300 字;禁止 Markdown 符号。",
   ];
   if (!isAtMessage) {
@@ -493,7 +495,10 @@ async function handleGroupMessage(
     if (!isAtMessage) return; // 随机插话失败就安静,不刷屏
     reply = "哎呀,我这边脑子转不动了,稍后再试试吧~";
   }
-  reply = stripNamePrefix(reply, username, ...resolveAliases(env));
+  // 模型偶尔会照着历史格式带出「[16:32] 名字:」前缀,发前统一剥掉
+  const speakNames = [username, ...resolveAliases(env)];
+  reply = stripNamePrefix(stripTimePrefix(reply), ...speakNames);
+  reply = stripNamePrefix(stripTimePrefix(reply), ...speakNames);
 
   const chunks = reply ? splitForSend(reply) : [];
   if (chunks.length > 0) {

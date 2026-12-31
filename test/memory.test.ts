@@ -10,6 +10,7 @@ import {
   formatMessageClock,
   formatRecallHits,
   formatRecallReply,
+  stripTimePrefix,
   formatSummaryBlock,
   scoreHits,
   selectRecentForContext,
@@ -161,7 +162,8 @@ describe("formatHistoryForContext", () => {
     ];
     expect(formatHistoryForContext(rows, now)).toEqual([
       { role: "user", content: "[15:50] 张三: 在吗" },
-      { role: "assistant", content: "[15:51] 干嘛" },
+      // 自己的回复不带时间前缀,否则模型下一轮会模仿着带上
+      { role: "assistant", content: "干嘛" },
     ]);
   });
 
@@ -184,6 +186,23 @@ describe("formatHistoryForContext", () => {
     ];
     const out = formatHistoryForContext(rows, now);
     expect(out[1].content).toBe("（距上一条隔了 4 小时 30 分钟）[13:30] 李四: 晚");
+  });
+});
+
+describe("stripTimePrefix", () => {
+  it("剥掉开头的时间标签", () => {
+    expect(stripTimePrefix("[16:32] 哈哈")).toBe("哈哈");
+    expect(stripTimePrefix("  [昨天 21:05] 在的在的")).toBe("在的在的");
+    expect(stripTimePrefix("[12-30 09:00] 你昨天说过")).toBe("你昨天说过");
+    expect(stripTimePrefix("（距上一条隔了 4 小时 30 分钟）[13:30] 早")).toBe("早");
+    expect(stripTimePrefix("（距上一条隔了 2 分钟）[13:30] 嗯")).toBe("嗯");
+  });
+
+  it("不误伤正文里的时间与正常内容", () => {
+    expect(stripTimePrefix("12:30 开会对吧")).toBe("12:30 开会对吧");
+    expect(stripTimePrefix("哈哈,今天摸鱼")).toBe("哈哈,今天摸鱼");
+    expect(stripTimePrefix("[笑] 这也行")).toBe("[笑] 这也行");
+    expect(stripTimePrefix("")).toBe("");
   });
 });
 

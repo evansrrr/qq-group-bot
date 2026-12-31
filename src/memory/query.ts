@@ -210,10 +210,28 @@ export function formatHistoryForContext(rows: MemoryHit[], now: number): History
     }
     prev = row.createdAt;
     if (row.role === "assistant") {
-      out.push({ role: "assistant", content: `${prefix} ${row.content}` });
+      // 自己的历史回复不带时间/名字前缀:带了模型会照样模仿,把标签写进新回复里
+      out.push({ role: "assistant", content: row.content });
     } else {
       out.push({ role: "user", content: `${prefix} ${row.author ?? "某人"}: ${row.content}` });
     }
+  }
+  return out;
+}
+
+/**
+ * 剥掉模型模仿聊天格式带出的开头时间标签:`[16:32]`、`[昨天 21:05]`、`[12-30 09:00]`,
+ * 以及断档提示 `（距上一条隔了 4 小时）`。只在带括号时剥,避免误伤「12:30 开会」这类正文。
+ */
+export function stripTimePrefix(text: string): string {
+  const gap = /^\s*[（(]\s*距上一条隔了[^）)]{0,40}[）)]\s*/;
+  const clock =
+    /^\s*[\[【]\s*(?:(?:昨天|今天|前天)\s*)?(?:\d{4}[-/])?\d{1,2}(?:[-/]\d{1,2})?\s*\d{1,2}:\d{2}\s*[\]】]\s*/;
+  let out = text;
+  for (let i = 0; i < 4; i++) {
+    const next = out.replace(gap, "").replace(clock, "");
+    if (next === out) break;
+    out = next;
   }
   return out;
 }
