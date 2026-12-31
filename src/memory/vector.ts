@@ -4,8 +4,8 @@ import { loadEmbeddings } from "./store";
 
 export const DEFAULT_EMBEDDING_BASE = "https://open.bigmodel.cn/api/paas/v4";
 export const DEFAULT_EMBEDDING_MODEL = "embedding-3";
-/** 余弦相似度低于此值不认为相关,避免把不相关的旧话硬塞进上下文 */
-export const MIN_SIMILARITY = 0.5;
+/** 余弦相似度低于此值不认为相关,避免把不相关的旧话硬塞进上下文(0.5 太松,常召回只是长得像的旧话) */
+export const MIN_SIMILARITY = 0.63;
 /** 单次语义检索最多比对多少条历史向量 */
 export const SEMANTIC_SCAN_LIMIT = 300;
 

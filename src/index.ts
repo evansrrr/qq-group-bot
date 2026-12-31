@@ -9,14 +9,17 @@ import { resolveAliases, shouldChimeIn } from "./state";
 import { collectImageParts } from "./vision";
 import { memoryConfig, type MemoryConfig } from "./memory/config";
 import {
+  CONTEXT_RECALL_LIMIT,
   RECALL_LIMIT,
   RECENT_LIMIT,
   clip,
   extractKeywords,
+  formatHistoryForContext,
   formatMemberStats,
   formatRecallHits,
   formatRecallReply,
   formatSummaryBlock,
+  selectRecentForContext,
   shouldCompact,
   type MemoryHit,
 } from "./memory/query";
@@ -150,7 +153,11 @@ export function extractQuotedText(event: GroupMessageEvent): string {
   return joined;
 }
 
-/** 关键词优先,命中太少再补语义检索 */
+/**
+ * 关键词优先,命中太少再补语义检索。
+ * minKeywordScore 是关键词命中的最低分:自动注入聊天时用 2(只沾一个常见词的旧话宁可不注入),
+ * 显式 /recall 查旧账时用 1(能查到就行)。
+ */
 async function recallWithFallback(
   env: Env,
   groupId: string,
@@ -158,10 +165,13 @@ async function recallWithFallback(
   excludeIds: number[],
   cfg: MemoryConfig,
   limit = RECALL_LIMIT,
+  minKeywordScore = 1,
 ): Promise<MemoryHit[]> {
   const keywords = extractKeywords(query, 6);
   const byKeyword = keywords.length
-    ? await recallMessages(env, groupId, keywords, excludeIds, limit).catch(() => [])
+    ? await recallMessages(env, groupId, keywords, excludeIds, limit, minKeywordScore).catch(
+        () => [],
+      )
     : [];
   if (byKeyword.length >= cfg.semanticMinHits || query.length < 4) return byKeyword;
   const byVector = await semanticRecall(env, groupId, query, excludeIds, cfg.semanticTopK).catch(
@@ -372,14 +382,17 @@ async function handleGroupMessage(
 
   // 先把最近窗口与长期记忆读出来(此时当前消息还没入库,天然不会自己检索自己)
   // 任一读取失败都退化成"没有记忆",不影响这次回话
+  const now = Date.now();
   const memory = await readSummary(env, groupId).catch((err) => {
     console.error("readSummary failed:", err);
     return { summary: null, uptoId: 0, pending: 0 };
   });
-  const recent = await recentMessages(env, groupId, RECENT_LIMIT - 1).catch((err) => {
+  const fetchedRecent = await recentMessages(env, groupId, RECENT_LIMIT).catch((err) => {
     console.error("recentMessages failed:", err);
     return [];
   });
+  // 只把最近半小时内的旁听消息放进上下文(保底最近 8 条),避免把几天前的旧话当成"刚刚在聊"
+  const recent = selectRecentForContext(fetchedRecent, now, RECENT_LIMIT);
   const groupStyle = await getGroupStyle(env, groupId).catch(() => null);
   const speaker = await getMemberProfile(env, groupId, username).catch(() => null);
   const hits = await recallWithFallback(
@@ -388,6 +401,8 @@ async function handleGroupMessage(
     rawText || liveText,
     recent.map((row) => row.id),
     cfg,
+    CONTEXT_RECALL_LIMIT,
+    2,
   ).catch(() => []);
 
   if (memoryText) {
@@ -410,8 +425,8 @@ async function handleGroupMessage(
     );
   }
 
-  // 系统提示词:人格 + 当前北京时间 + 多条消息输出格式(+ 插话补充)
-  const beijingTime = new Date().toLocaleString("zh-CN", {
+  // 系统提示词:人格 + 群聊规则(只回最后一条 / 别硬扯旧事) + 当前北京时间
+  const beijingTime = new Date(now).toLocaleString("zh-CN", {
     timeZone: "Asia/Shanghai",
     year: "numeric",
     month: "2-digit",
@@ -419,11 +434,19 @@ async function handleGroupMessage(
     hour: "2-digit",
     minute: "2-digit",
   });
-  let systemContent = `${buildSystemPrompt(env).content}\n(当前北京时间:${beijingTime})\n(输出格式:默认一条消息发完;只在需要连续打字补充、强调或接梗时,才偶尔拆成 2~3 条独立消息,每条一两句话,用单独一行 --- 分隔,首尾不要输出 ---,平时不要拆。单条不超过 300 字;禁止 Markdown 符号。)`;
+  const rules = [
+    "- 最近对话是群里别人在聊的内容,你只是旁听:只回最后一条要你回的消息,不要逐条回应前面的旁听内容。",
+    "- 旧摘要和历史片段只当背景:只有和当前这条消息明确相关(同一个人、同一件事)时才自然用上;不相关就直接忽略,别硬扯旧事。",
+    "- 不确定对方在说谁、说的是哪件事,就顺着当前这句短回;别猜、别编、别把旧话当成现在发生的事。",
+    "- 回复里不要出现“你查了记录”“你记得以前”“根据历史记录”这类话。",
+    "- 输出格式:默认一条消息发完;只在需要连续打字补充或接梗时,才偶尔拆成 2 条独立消息(每条一两句话,用单独一行 --- 分隔,首尾不要输出 ---),平时不要拆。单条不超过 300 字;禁止 Markdown 符号。",
+  ];
   if (!isAtMessage) {
-    systemContent +=
-      "\n(补充:你是主动插话——群里有人在正常聊天,没人@你,你决定接话茬。自然地接上话题,不要解释自己为什么突然说话。)";
+    rules.push(
+      "- 这次是主动插话:没人@你,你自己决定接话茬;自然接上当前话题,不要解释为什么突然说话。",
+    );
   }
+  const systemContent = `${buildSystemPrompt(env).content}\n\n【群聊规则】\n${rules.join("\n")}\n(当前北京时间:${beijingTime})`;
 
   // LLM 智能判断是否需要联网,需要则调 Search API 并注入结果
   const question = rawText || liveText;
@@ -434,29 +457,31 @@ async function handleGroupMessage(
     searchContext = await webSearch(env, query, question);
   }
 
-  const styleBlock = groupStyle
-    ? `【本群说话风格 | 只参考节奏,不要照抄口癖】\n${groupStyle.style}`
-    : null;
-  const portraitBlock = speaker
-    ? `【当前说话人画像 | 帮你判断怎么接话】\n${speaker.name}:${speaker.persona}`
-    : null;
+  // 当前场景:群风格 + 当前说话人画像合并成一块,不再各占一条 system
+  const sceneLines: string[] = [];
+  if (groupStyle) sceneLines.push(`- 本群说话风格(只参考节奏,不要照抄口癖):${groupStyle.style}`);
+  if (speaker) sceneLines.push(`- 当前说话人画像(${speaker.name}):${speaker.persona}`);
+  const sceneBlock = sceneLines.length > 0 ? `【当前场景】\n${sceneLines.join("\n")}` : null;
+
+  // 摘要与召回片段合并为"背景资料",明确标出可能与当前无关
   const summaryBlock = formatSummaryBlock(memory.summary);
-  const recallBlock = formatRecallHits(hits);
+  const recallBlock = formatRecallHits(hits, CONTEXT_RECALL_LIMIT);
+  const background = [summaryBlock, recallBlock].filter(Boolean).join("\n\n");
+  const backgroundBlock = background
+    ? `【背景资料 | 可能是旧事:只有和当前这条消息明确相关才用,不相关就忽略】\n${background}`
+    : null;
+
   const liveUserContent: string | ContentPart[] = imageParts.length
     ? [{ type: "text", text: `${username}: ${liveText}` }, ...imageParts]
     : `${username}: ${liveText}`;
 
+  const history = formatHistoryForContext(recent, now);
   const messages: ChatMessage[] = [
     { role: "system", content: systemContent },
-    ...(styleBlock ? [{ role: "system" as const, content: styleBlock }] : []),
-    ...(portraitBlock ? [{ role: "system" as const, content: portraitBlock }] : []),
-    ...(summaryBlock ? [{ role: "system" as const, content: summaryBlock }] : []),
-    ...(recallBlock ? [{ role: "system" as const, content: recallBlock }] : []),
+    ...(sceneBlock ? [{ role: "system" as const, content: sceneBlock }] : []),
+    ...(backgroundBlock ? [{ role: "system" as const, content: backgroundBlock }] : []),
     ...(searchContext ? [{ role: "system" as const, content: searchContext }] : []),
-    ...recent.map((row): ChatMessage => ({
-      role: row.role === "assistant" ? "assistant" : "user",
-      content: row.role === "assistant" ? row.content : `${row.author ?? username}: ${row.content}`,
-    })),
+    ...history.map((m): ChatMessage => ({ role: m.role, content: m.content })),
     { role: "user", content: liveUserContent },
   ];
 

@@ -4,11 +4,15 @@ import {
   RECALL_LIMIT,
   escapeLike,
   extractKeywords,
+  formatGap,
+  formatHistoryForContext,
   formatMemberStats,
+  formatMessageClock,
   formatRecallHits,
   formatRecallReply,
   formatSummaryBlock,
   scoreHits,
+  selectRecentForContext,
   shouldCompact,
   type MemoryHit,
   type MemberRow,
@@ -75,6 +79,111 @@ describe("scoreHits", () => {
 
   it("无命中返回空", () => {
     expect(scoreHits([hit(1, "今天吃什么")], ["日本"])).toEqual([]);
+  });
+
+  it("minScore 卡掉只沾一个常见词的噪声", () => {
+    const rows = [hit(1, "今天买了新猫"), hit(2, "猫猫可爱,猫猫想摸,猫猫好乖")];
+    expect(scoreHits(rows, ["猫"], 2).map((r) => r.id)).toEqual([2]);
+  });
+});
+
+describe("formatMessageClock", () => {
+  const now = new Date("2026-12-31T08:00:00Z").getTime(); // 北京 12-31 16:00
+
+  it("当天只显示 HH:MM", () => {
+    expect(formatMessageClock(new Date("2026-12-31T06:05:00Z").getTime(), now)).toBe("14:05");
+  });
+
+  it("昨天带「昨天」", () => {
+    expect(formatMessageClock(new Date("2026-12-30T13:30:00Z").getTime(), now)).toBe("昨天 21:30");
+  });
+
+  it("更早带日期", () => {
+    expect(formatMessageClock(new Date("2026-12-28T01:00:00Z").getTime(), now)).toBe("12-28 09:00");
+  });
+});
+
+describe("formatGap", () => {
+  it("按分钟/小时/天输出", () => {
+    expect(formatGap(5 * 60_000)).toBe("5 分钟");
+    expect(formatGap(2 * 3_600_000)).toBe("2 小时");
+    expect(formatGap(90 * 60_000)).toBe("1 小时 30 分钟");
+    expect(formatGap(26 * 3_600_000)).toBe("1 天 2 小时");
+  });
+});
+
+describe("selectRecentForContext", () => {
+  const now = 1_800_000_000_000;
+  const row = (id: number, agoMs: number) => ({ id, createdAt: now - agoMs });
+
+  it("最近 30 分钟内的都保留", () => {
+    const rows = [row(1, 25 * 60_000), row(2, 10 * 60_000), row(3, 60_000)];
+    expect(selectRecentForContext(rows, now, 20).map((r) => r.id)).toEqual([1, 2, 3]);
+  });
+
+  it("窗口外且超过保底条数时丢掉旧消息", () => {
+    const rows = Array.from({ length: 15 }, (_, i) => row(i + 1, (15 - i) * 3_600_000));
+    const picked = selectRecentForContext(rows, now, 20);
+    expect(picked.map((r) => r.id)).toEqual([8, 9, 10, 11, 12, 13, 14, 15]);
+  });
+
+  it("窗口外也至少保留最近 8 条(不足 8 条就全留)", () => {
+    const rows = Array.from({ length: 5 }, (_, i) => row(i + 1, (5 - i) * 3_600_000));
+    expect(selectRecentForContext(rows, now, 20).map((r) => r.id)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("不超过 limit,空数组返回空", () => {
+    const rows = Array.from({ length: 30 }, (_, i) => row(i + 1, 1000));
+    expect(selectRecentForContext(rows, now, 20)).toHaveLength(20);
+    expect(selectRecentForContext([], now, 20)).toEqual([]);
+  });
+});
+
+describe("formatHistoryForContext", () => {
+  const now = new Date("2026-12-31T08:00:00Z").getTime();
+
+  it("带时间标签、发言人和角色", () => {
+    const rows: MemoryHit[] = [
+      {
+        id: 1,
+        role: "user",
+        author: "张三",
+        content: "在吗",
+        createdAt: new Date("2026-12-31T07:50:00Z").getTime(),
+      },
+      {
+        id: 2,
+        role: "assistant",
+        author: null,
+        content: "干嘛",
+        createdAt: new Date("2026-12-31T07:51:00Z").getTime(),
+      },
+    ];
+    expect(formatHistoryForContext(rows, now)).toEqual([
+      { role: "user", content: "[15:50] 张三: 在吗" },
+      { role: "assistant", content: "[15:51] 干嘛" },
+    ]);
+  });
+
+  it("间隔超过 30 分钟标出断档", () => {
+    const rows: MemoryHit[] = [
+      {
+        id: 1,
+        role: "user",
+        author: "张三",
+        content: "早",
+        createdAt: new Date("2026-12-31T01:00:00Z").getTime(),
+      },
+      {
+        id: 2,
+        role: "user",
+        author: "李四",
+        content: "晚",
+        createdAt: new Date("2026-12-31T05:30:00Z").getTime(),
+      },
+    ];
+    const out = formatHistoryForContext(rows, now);
+    expect(out[1].content).toBe("（距上一条隔了 4 小时 30 分钟）[13:30] 李四: 晚");
   });
 });
 

@@ -245,6 +245,7 @@ export async function recallMessages(
   keywords: string[],
   excludeIds: number[] = [],
   limit = 5,
+  minScore = 1,
 ): Promise<MemoryHit[]> {
   if (keywords.length === 0) return [];
   await ensureSchema(env);
@@ -260,7 +261,7 @@ export async function recallMessages(
 
   const skip = new Set(excludeIds);
   const rows = (results ?? []).map(toHit).filter((row) => !skip.has(row.id));
-  return scoreHits(rows, keywords).slice(0, limit);
+  return scoreHits(rows, keywords, minScore).slice(0, limit);
 }
 
 export interface SummaryState {

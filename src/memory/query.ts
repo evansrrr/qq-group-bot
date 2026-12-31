@@ -8,6 +8,14 @@ export const RECENT_LIMIT = 20;
 export const COMPACT_AFTER = 40;
 export const SUMMARY_MAX_CHARS = 400;
 export const RECALL_LIMIT = 5;
+/** 自动注入聊天的召回片段上限:比 /recall 少,避免旧话带偏当前话题 */
+export const CONTEXT_RECALL_LIMIT = 3;
+/** 上下文里的旁听消息只看最近这段时间,避免把几天前的话当成"刚刚在聊" */
+export const RECENT_WINDOW_MS = 30 * 60 * 1000;
+/** 不管隔了多久,至少保留最近这几条旁听消息 */
+export const RECENT_MIN_KEEP = 8;
+/** 相邻消息间隔超过该值,在上下文里标出"隔了多久" */
+export const GAP_MS = 30 * 60 * 1000;
 /** 关键词召回在 SQL 侧最多扫多少条,避免大群全表扫 */
 export const RECALL_SCAN_LIMIT = 200;
 /** 每群最多保留的原始消息条数,超出删最旧(信息已进摘要) */
@@ -85,8 +93,8 @@ export function extractKeywords(text: string, max = 10): string[] {
   return out.slice(0, max);
 }
 
-/** 按命中关键词个数打分(单关键词最多计 3 次,防刷屏长文本霸榜) */
-export function scoreHits(hits: MemoryHit[], keywords: string[]): MemoryHit[] {
+/** 按命中关键词个数打分(单关键词最多计 3 次,防刷屏长文本霸榜);minScore 用来卡掉只沾一个常见词的噪声结果 */
+export function scoreHits(hits: MemoryHit[], keywords: string[], minScore = 1): MemoryHit[] {
   const scored = hits.map((hit) => {
     const content = hit.content.toLowerCase();
     let score = 0;
@@ -104,7 +112,7 @@ export function scoreHits(hits: MemoryHit[], keywords: string[]): MemoryHit[] {
     return { hit, score };
   });
   return scored
-    .filter((s) => s.score > 0)
+    .filter((s) => s.score >= minScore)
     .sort((a, b) => b.score - a.score || b.hit.id - a.hit.id)
     .map((s) => s.hit);
 }
@@ -119,6 +127,97 @@ function formatTime(ts: number): string {
   });
 }
 
+function beijingClock(ts: number): { day: number; date: string; clock: string } {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(ts));
+  const get = (type: string): string => parts.find((p) => p.type === type)?.value ?? "";
+  const year = Number(get("year"));
+  const month = Number(get("month"));
+  const day = Number(get("day"));
+  const hh = get("hour").padStart(2, "0");
+  const mm = get("minute").padStart(2, "0");
+  return {
+    day: Date.UTC(year, month - 1, day),
+    date: `${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")} ${hh}:${mm}`,
+    clock: `${hh}:${mm}`,
+  };
+}
+
+/** 消息时间标签:当天只写 HH:MM,昨天写"昨天 HH:MM",更早写 MM-DD HH:MM */
+export function formatMessageClock(ts: number, now: number): string {
+  const t = beijingClock(ts);
+  const n = beijingClock(now);
+  const diffDays = Math.round((n.day - t.day) / 86_400_000);
+  if (diffDays === 0) return t.clock;
+  if (diffDays === 1) return `昨天 ${t.clock}`;
+  return t.date;
+}
+
+/** 把一段时长说成"X 分钟 / X 小时 Y 分钟 / X 天 Y 小时" */
+export function formatGap(ms: number): string {
+  const totalMin = Math.max(1, Math.floor(ms / 60_000));
+  if (totalMin < 60) return `${totalMin} 分钟`;
+  const hours = Math.floor(totalMin / 60);
+  if (hours < 24) {
+    const rest = totalMin % 60;
+    return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`;
+  }
+  const days = Math.floor(hours / 24);
+  const restHours = hours % 24;
+  return restHours ? `${days} 天 ${restHours} 小时` : `${days} 天`;
+}
+
+/**
+ * 挑出要放进上下文的旁听消息:最近 RECENT_WINDOW_MS 内的全留,
+ * 但至少保底最近 RECENT_MIN_KEEP 条,最多 limit 条。避免把几天前的旧话当"刚刚在聊"。
+ */
+export function selectRecentForContext<T extends { createdAt: number }>(
+  rows: T[],
+  now: number,
+  limit = RECENT_LIMIT,
+): T[] {
+  if (rows.length === 0) return [];
+  const tail = rows.slice(-limit);
+  const cutoff = now - RECENT_WINDOW_MS;
+  const inWindow = tail.filter((r) => r.createdAt >= cutoff).length;
+  const keep = Math.min(tail.length, Math.max(inWindow, RECENT_MIN_KEEP));
+  return tail.slice(tail.length - keep);
+}
+
+export interface HistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/**
+ * 把最近消息格式化成带时间标签的对话历史。
+ * 相邻两条间隔超过 GAP_MS 时在内容开头标出断档,让模型知道对话不是连续的。
+ */
+export function formatHistoryForContext(rows: MemoryHit[], now: number): HistoryMessage[] {
+  const out: HistoryMessage[] = [];
+  let prev: number | null = null;
+  for (const row of rows) {
+    let prefix = `[${formatMessageClock(row.createdAt, now)}]`;
+    if (prev !== null && row.createdAt - prev >= GAP_MS) {
+      prefix = `（距上一条隔了 ${formatGap(row.createdAt - prev)}）${prefix}`;
+    }
+    prev = row.createdAt;
+    if (row.role === "assistant") {
+      out.push({ role: "assistant", content: `${prefix} ${row.content}` });
+    } else {
+      out.push({ role: "user", content: `${prefix} ${row.author ?? "某人"}: ${row.content}` });
+    }
+  }
+  return out;
+}
+
 export function formatRecallHits(hits: MemoryHit[], limit = RECALL_LIMIT): string | null {
   const top = hits.slice(0, limit);
   if (top.length === 0) return null;
@@ -127,7 +226,7 @@ export function formatRecallHits(hits: MemoryHit[], limit = RECALL_LIMIT): strin
     return `${i + 1}. ${formatTime(h.createdAt)} ${who}: ${clip(h.content, 120)}`;
   });
   return [
-    "【群聊历史片段 | 仅作参考:自然并入回答,别逐字复述,也别说明你在查记录】",
+    "【群聊历史片段 | 仅参考:只在与当前消息明确相关时用,不相关就忽略;别复述,别说你在查记录】",
     ...lines,
   ].join("\n");
 }
